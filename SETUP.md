@@ -1,12 +1,15 @@
-# Planner setup
+# Planner setup (Firebase)
 
-1. Create a Supabase project (or use existing).
-2. Paste the project URL and anon key into SUPABASE_URL and SUPABASE_ANON_KEY at the top of index.html.
-3. Run the SQL in supabase/migrations/20261231093000_planner.sql on the project.
-4. Enable anonymous sign-ins under Authentication settings.
-5. Add the planner schema under Data API, then Exposed schemas.
-6. Enable Realtime on the planner tables (groups, members, busy_slots, options, votes, events).
-7. After editing index.html, update the sha256 hashes in the _headers file to match the new file content.
-8. Commit and push to main.
+1. Create a free Firebase project at https://console.firebase.google.com
+2. Add a Web app and copy the config object.
+3. Paste the config into FIREBASE_CONFIG at the top of index.html.
+4. Enable Anonymous sign-in under Authentication → Sign-in method.
+5. Create a Firestore database (start in production mode).
+6. Paste the rules from firestore.rules into Firestore → Rules and publish.
+7. Create these composite indexes when the console asks (or create them now):
+   - groups: organizer_id ASC, created_at DESC
+   - members: group_id ASC, created_at ASC
+   - options: group_id ASC, rank ASC
+8. Commit and push to main. Netlify will redeploy.
 
-The service key must never be used in client code.
+The config in the browser is public. The security rules in firestore.rules control who can read and write.
