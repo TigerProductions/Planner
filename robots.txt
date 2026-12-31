@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://planner-nine-rose.vercel.app/sitemap.xml
