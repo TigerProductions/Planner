@@ -297,12 +297,23 @@
   <main id="app"></main>
   <div id="live" class="status" role="status" aria-live="polite" aria-atomic="true"></div>
   <script type="module">
-    import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.121.0/+esm";
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import {
+      getFirestore, collection, doc, addDoc, getDocs, getDoc, updateDoc, deleteDoc,
+      query, where, orderBy, onSnapshot, writeBatch, serverTimestamp
+    } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
-    // Paste your Supabase project URL here (Project Settings → API).
-    const SUPABASE_URL = "https://YOUR_PROJECT.supabase.co";
-    // Paste your Supabase anon (public) key here.
-    const SUPABASE_ANON_KEY = "YOUR_SUPABASE_ANON_KEY";
+    // Paste the Firebase config from Project settings → Your apps → Web app.
+    const FIREBASE_CONFIG = {
+      apiKey: "YOUR_FIREBASE_API_KEY",
+      authDomain: "YOUR_PROJECT.firebaseapp.com",
+      projectId: "YOUR_PROJECT",
+      storageBucket: "YOUR_PROJECT.firebasestorage.app",
+      messagingSenderId: "YOUR_SENDER_ID",
+      appId: "YOUR_APP_ID"
+    };
+
     const HOUR_START = 8;
     const HOUR_END = 22;
     const DAY_COUNT = 7;
@@ -313,7 +324,8 @@
     const app = document.getElementById("app");
     const live = document.getElementById("live");
     const state = {
-      supabase: null,
+      db: null,
+      auth: null,
       userId: null,
       view: "boot",
       error: "",
@@ -331,11 +343,11 @@
       event: null,
       me: null,
       shareLinks: [],
-      channel: null
+      unsubs: []
     };
 
     function configured() {
-      return SUPABASE_URL.indexOf("YOUR_PROJECT") === -1 && SUPABASE_ANON_KEY !== "YOUR_SUPABASE_ANON_KEY";
+      return FIREBASE_CONFIG.apiKey && FIREBASE_CONFIG.apiKey.indexOf("YOUR_FIREBASE") === -1 && FIREBASE_CONFIG.projectId.indexOf("YOUR_PROJECT") === -1;
     }
 
     function clearNode(node) {
@@ -558,71 +570,76 @@
       render();
     }
 
+    function docs(snap) {
+      return snap.docs.map(function (d) { return Object.assign({ id: d.id }, d.data()); });
+    }
+
     async function ensureAuth() {
-      const existing = await state.supabase.auth.getSession();
-      if (existing.data.session && existing.data.session.user) {
-        state.userId = existing.data.session.user.id;
+      if (state.auth.currentUser) {
+        state.userId = state.auth.currentUser.uid;
         return;
       }
-      const signed = await state.supabase.auth.signInAnonymously();
-      if (signed.error) throw signed.error;
-      state.userId = signed.data.user.id;
+      const signed = await signInAnonymously(state.auth);
+      state.userId = signed.user.uid;
     }
 
     async function loadGroups() {
-      const result = await state.supabase.from("groups").select("*").eq("organizer_id", state.userId).order("created_at", { ascending: false });
-      if (result.error) throw result.error;
-      state.groups = result.data || [];
+      const q = query(collection(state.db, "groups"), where("organizer_id", "==", state.userId), orderBy("created_at", "desc"));
+      const snap = await getDocs(q);
+      state.groups = docs(snap);
     }
 
     async function loadGroup(groupId) {
-      const groupRes = await state.supabase.from("groups").select("*").eq("id", groupId).single();
-      if (groupRes.error) throw groupRes.error;
-      const membersRes = await state.supabase.from("members").select("*").eq("group_id", groupId).order("created_at", { ascending: true });
-      if (membersRes.error) throw membersRes.error;
-      const busyRes = await state.supabase.from("busy_slots").select("*").eq("group_id", groupId);
-      if (busyRes.error) throw busyRes.error;
-      const optionsRes = await state.supabase.from("options").select("*").eq("group_id", groupId).order("rank", { ascending: true });
-      if (optionsRes.error) throw optionsRes.error;
-      const votesRes = await state.supabase.from("votes").select("*").eq("group_id", groupId);
-      if (votesRes.error) throw votesRes.error;
-      const eventRes = await state.supabase.from("events").select("*").eq("group_id", groupId).maybeSingle();
-      if (eventRes.error) throw eventRes.error;
-      state.group = groupRes.data;
-      state.members = membersRes.data || [];
-      state.busySlots = busyRes.data || [];
-      state.options = optionsRes.data || [];
-      state.votes = votesRes.data || [];
-      state.event = eventRes.data || null;
+      const groupSnap = await getDoc(doc(state.db, "groups", groupId));
+      if (!groupSnap.exists()) throw new Error("Group not found.");
+      const membersSnap = await getDocs(query(collection(state.db, "members"), where("group_id", "==", groupId), orderBy("created_at", "asc")));
+      const busySnap = await getDocs(query(collection(state.db, "busy_slots"), where("group_id", "==", groupId)));
+      const optionsSnap = await getDocs(query(collection(state.db, "options"), where("group_id", "==", groupId), orderBy("rank", "asc")));
+      const votesSnap = await getDocs(query(collection(state.db, "votes"), where("group_id", "==", groupId)));
+      const eventsSnap = await getDocs(query(collection(state.db, "events"), where("group_id", "==", groupId)));
+      state.group = Object.assign({ id: groupSnap.id }, groupSnap.data());
+      state.members = docs(membersSnap);
+      state.busySlots = docs(busySnap);
+      state.options = docs(optionsSnap);
+      state.votes = docs(votesSnap);
+      state.event = eventsSnap.empty ? null : Object.assign({ id: eventsSnap.docs[0].id }, eventsSnap.docs[0].data());
       state.me = state.members.find(function (member) { return member.user_id === state.userId; }) || null;
       state.shareLinks = state.members.map(function (member) {
         return { name: member.name, url: shareUrl(member.invite_token), isOrganizer: member.is_organizer };
       });
     }
 
+    function clearSubs() {
+      state.unsubs.forEach(function (unsub) { unsub(); });
+      state.unsubs = [];
+    }
+
     function subscribeGroup(groupId) {
-      if (state.channel) {
-        state.supabase.removeChannel(state.channel);
-        state.channel = null;
+      clearSubs();
+      function listen(name, assign) {
+        const q = query(collection(state.db, name), where("group_id", "==", groupId));
+        const unsub = onSnapshot(q, function (snap) {
+          assign(docs(snap));
+          render();
+        });
+        state.unsubs.push(unsub);
       }
-      state.channel = state.supabase.channel("planner-" + groupId)
-        .on("postgres_changes", { event: "*", schema: "planner", table: "votes", filter: "group_id=eq." + groupId }, function () { refreshGroup(); })
-        .on("postgres_changes", { event: "*", schema: "planner", table: "options", filter: "group_id=eq." + groupId }, function () { refreshGroup(); })
-        .on("postgres_changes", { event: "*", schema: "planner", table: "events", filter: "group_id=eq." + groupId }, function () { refreshGroup(); })
-        .on("postgres_changes", { event: "*", schema: "planner", table: "busy_slots", filter: "group_id=eq." + groupId }, function () { refreshGroup(); })
-        .on("postgres_changes", { event: "*", schema: "planner", table: "members", filter: "group_id=eq." + groupId }, function () { refreshGroup(); })
-        .subscribe();
+      listen("members", function (rows) { state.members = rows; state.me = rows.find(function (m) { return m.user_id === state.userId; }) || null; });
+      listen("busy_slots", function (rows) { state.busySlots = rows; });
+      listen("options", function (rows) { state.options = rows.slice().sort(function (a, b) { return a.rank - b.rank; }); });
+      listen("votes", function (rows) { state.votes = rows; });
+      listen("events", function (rows) { state.event = rows[0] || null; });
+      const groupUnsub = onSnapshot(doc(state.db, "groups", groupId), function (snap) {
+        if (snap.exists()) state.group = Object.assign({ id: snap.id }, snap.data());
+        render();
+      });
+      state.unsubs.push(groupUnsub);
     }
 
     async function refreshGroup() {
       if (!state.group) return;
-      try {
-        await loadGroup(state.group.id);
-        render();
-      } catch (err) {
-        state.error = err.message || "Could not refresh.";
-        render();
-      }
+      await loadGroup(state.group.id);
+      render();
     }
 
     async function createGroup() {
@@ -653,29 +670,39 @@
         }
       }
       try {
-        const groupInsert = await state.supabase.from("groups").insert({ organizer_id: state.userId, name: groupName }).select("*").single();
-        if (groupInsert.error) throw groupInsert.error;
-        const rows = [{
-          group_id: groupInsert.data.id,
+        const groupRef = await addDoc(collection(state.db, "groups"), {
+          organizer_id: state.userId,
+          name: groupName,
+          member_ids: [state.userId],
+          options_sent_at: null,
+          created_at: serverTimestamp()
+        });
+        const batch = writeBatch(state.db);
+        const organizerRef = doc(collection(state.db, "members"));
+        batch.set(organizerRef, {
+          group_id: groupRef.id,
           name: organizer,
           invite_token: makeToken(),
           user_id: state.userId,
-          is_organizer: true
-        }].concat(state.people.map(function (name) {
-          return {
-            group_id: groupInsert.data.id,
+          is_organizer: true,
+          created_at: serverTimestamp()
+        });
+        state.people.forEach(function (name) {
+          const ref = doc(collection(state.db, "members"));
+          batch.set(ref, {
+            group_id: groupRef.id,
             name: name,
             invite_token: makeToken(),
             user_id: null,
-            is_organizer: false
-          };
-        }));
-        const membersInsert = await state.supabase.from("members").insert(rows);
-        if (membersInsert.error) throw membersInsert.error;
+            is_organizer: false,
+            created_at: serverTimestamp()
+          });
+        });
+        await batch.commit();
         state.people = [];
         state.draftName = "";
         state.status = "Group created. Share the links, then mark busy hours.";
-        await openGroup(groupInsert.data.id, "organizer");
+        await openGroup(groupRef.id, "organizer");
       } catch (err) {
         setError(err.message || "Could not create the group.");
       }
@@ -690,11 +717,25 @@
     }
 
     async function joinFromToken(token) {
-      const joined = await state.supabase.rpc("join_with_token", { p_token: token });
-      if (joined.error) throw joined.error;
-      const row = Array.isArray(joined.data) ? joined.data[0] : joined.data;
-      if (!row) throw new Error("This share link is not valid.");
-      await openGroup(row.group_id, row.is_organizer ? "organizer" : "member");
+      const q = query(collection(state.db, "members"), where("invite_token", "==", token));
+      const snap = await getDocs(q);
+      if (snap.empty) throw new Error("This share link is not valid.");
+      const memberDoc = snap.docs[0];
+      const member = memberDoc.data();
+      if (member.user_id && member.user_id !== state.userId) throw new Error("This share link is already used.");
+      if (!member.user_id) {
+        await updateDoc(memberDoc.ref, { user_id: state.userId });
+        const groupRef = doc(state.db, "groups", member.group_id);
+        const groupSnap = await getDoc(groupRef);
+        if (groupSnap.exists()) {
+          const ids = groupSnap.data().member_ids || [];
+          if (ids.indexOf(state.userId) === -1) {
+            ids.push(state.userId);
+            await updateDoc(groupRef, { member_ids: ids });
+          }
+        }
+      }
+      await openGroup(member.group_id, member.is_organizer ? "organizer" : "member");
     }
 
     async function toggleBusy(day, hour) {
@@ -705,16 +746,14 @@
       });
       try {
         if (existing) {
-          const del = await state.supabase.from("busy_slots").delete().eq("id", existing.id);
-          if (del.error) throw del.error;
+          await deleteDoc(doc(state.db, "busy_slots", existing.id));
         } else {
-          const ins = await state.supabase.from("busy_slots").insert({
+          await addDoc(collection(state.db, "busy_slots"), {
             group_id: state.group.id,
             member_id: state.me.id,
             starts_at: range.starts_at,
             ends_at: range.ends_at
           });
-          if (ins.error) throw ins.error;
         }
         await loadGroup(state.group.id);
         state.error = "";
@@ -740,21 +779,20 @@
         return;
       }
       try {
-        const delVotes = await state.supabase.from("votes").delete().eq("group_id", state.group.id);
-        if (delVotes.error) throw delVotes.error;
-        const del = await state.supabase.from("options").delete().eq("group_id", state.group.id);
-        if (del.error) throw del.error;
-        const ins = await state.supabase.from("options").insert(top.map(function (slot, index) {
-          return {
+        const batch = writeBatch(state.db);
+        state.votes.forEach(function (vote) { batch.delete(doc(state.db, "votes", vote.id)); });
+        state.options.forEach(function (option) { batch.delete(doc(state.db, "options", option.id)); });
+        top.forEach(function (slot, index) {
+          const ref = doc(collection(state.db, "options"));
+          batch.set(ref, {
             group_id: state.group.id,
             starts_at: slot.starts_at,
             ends_at: slot.ends_at,
             rank: index + 1
-          };
-        }));
-        if (ins.error) throw ins.error;
-        const upd = await state.supabase.from("groups").update({ options_sent_at: new Date().toISOString() }).eq("id", state.group.id);
-        if (upd.error) throw upd.error;
+          });
+        });
+        batch.update(doc(state.db, "groups", state.group.id), { options_sent_at: new Date().toISOString() });
+        await batch.commit();
         await loadGroup(state.group.id);
         setStatus("Top times sent. Vote for the time that works.");
       } catch (err) {
@@ -762,21 +800,42 @@
       }
     }
 
+    async function maybeCreateEvent() {
+      if (state.event || !state.members.length || !state.votes.length) return;
+      if (state.votes.length < state.members.length) return;
+      const counts = {};
+      state.votes.forEach(function (vote) {
+        counts[vote.option_id] = (counts[vote.option_id] || 0) + 1;
+      });
+      const winnerId = Object.keys(counts).find(function (id) { return counts[id] === state.members.length; });
+      if (!winnerId) return;
+      const option = state.options.find(function (o) { return o.id === winnerId; });
+      if (!option) return;
+      await addDoc(collection(state.db, "events"), {
+        group_id: state.group.id,
+        option_id: winnerId,
+        starts_at: option.starts_at,
+        ends_at: option.ends_at,
+        created_at: serverTimestamp()
+      });
+    }
+
     async function castVote(optionId) {
       if (!state.me || state.event) return;
       try {
         const existing = state.votes.find(function (vote) { return vote.member_id === state.me.id; });
         if (existing) {
-          const upd = await state.supabase.from("votes").update({ option_id: optionId }).eq("id", existing.id);
-          if (upd.error) throw upd.error;
+          await updateDoc(doc(state.db, "votes", existing.id), { option_id: optionId });
         } else {
-          const ins = await state.supabase.from("votes").insert({
+          await addDoc(collection(state.db, "votes"), {
             group_id: state.group.id,
             option_id: optionId,
-            member_id: state.me.id
+            member_id: state.me.id,
+            created_at: serverTimestamp()
           });
-          if (ins.error) throw ins.error;
         }
+        await loadGroup(state.group.id);
+        await maybeCreateEvent();
         await loadGroup(state.group.id);
         setStatus(state.event ? "Time confirmed." : "Vote saved.");
       } catch (err) {
@@ -791,258 +850,165 @@
         return;
       }
       const name = trimName(state.draftName);
-      if (namesEqual(name, state.organizerName) || state.people.some(function (person) { return namesEqual(person, name); })) {
+      if (namesEqual(name, state.organizerName) || state.people.some(function (p) { return namesEqual(p, name); })) {
         setError("That name is already used.");
         return;
       }
       state.people.push(name);
       state.draftName = "";
       state.error = "";
-      state.status = name + " added.";
       render();
     }
 
-    function renderGrid(interactive) {
+    function renderGrid() {
       const days = weekDays();
-      const grid = el("div", {
-        className: "grid",
-        role: "grid",
-        "aria-label": "Busy hours from 8am to 10pm",
-        "aria-colcount": "8",
-        "aria-rowcount": String(HOUR_END - HOUR_START + 1)
-      });
-      const head = el("div", { role: "row" });
-      head.appendChild(el("div", { className: "hour", role: "columnheader", text: "" }));
+      const wrap = el("div", { className: "grid-wrap" });
+      const grid = el("div", { className: "grid", role: "grid", "aria-label": "Busy hours" });
+      grid.appendChild(el("div", { className: "head", text: "" }));
       days.forEach(function (day) {
-        head.appendChild(el("div", {
-          className: "head",
-          role: "columnheader",
-          text: day.toLocaleDateString(undefined, { weekday: "short" })
-        }));
+        grid.appendChild(el("div", { className: "head", text: day.toLocaleDateString(undefined, { weekday: "short" }) }));
       });
-      grid.appendChild(head);
       for (let hour = HOUR_START; hour < HOUR_END; hour += 1) {
-        const row = el("div", { role: "row" });
-        row.appendChild(el("div", { className: "hour", role: "rowheader", text: hourLabel(hour) }));
+        grid.appendChild(el("div", { className: "hour", text: hourLabel(hour) }));
         days.forEach(function (day) {
           const range = slotRange(day, hour);
           const busy = myBusy(range.starts_at);
           const cell = el("button", {
-            className: busy ? "cell busy" : "cell",
+            className: "cell" + (busy ? " busy" : ""),
             type: "button",
-            role: "gridcell",
+            "aria-label": formatLocalRange(range.starts_at, range.ends_at) + (busy ? " busy" : " free"),
             "aria-pressed": busy ? "true" : "false",
-            "aria-label": day.toLocaleDateString(undefined, { weekday: "long" }) + " " + hourLabel(hour) + (busy ? ", busy" : ", free"),
-            disabled: !interactive,
-            onClick: function () { toggleBusy(day, hour); }
+            disabled: Boolean(state.event),
+            onclick: function () { toggleBusy(day, hour); }
           });
-          row.appendChild(cell);
+          grid.appendChild(cell);
         });
-        grid.appendChild(row);
       }
-      return el("div", { className: "grid-wrap" }, [grid]);
-    }
-
-    function renderVotes() {
-      const wrap = el("div", { className: "stack" });
-      wrap.appendChild(el("h2", { text: "Vote for a time" }));
-      state.options.forEach(function (option) {
-        const mine = state.votes.find(function (vote) { return state.me && vote.member_id === state.me.id; });
-        const selected = mine && mine.option_id === option.id;
-        const count = state.votes.filter(function (vote) { return vote.option_id === option.id; }).length;
-        wrap.appendChild(el("button", {
-          className: selected ? "vote selected" : "vote",
-          type: "button",
-          text: formatLocalRange(option.starts_at, option.ends_at) + " · " + count + " vote" + (count === 1 ? "" : "s"),
-          disabled: Boolean(state.event),
-          onClick: function () { castVote(option.id); }
-        }));
-      });
+      wrap.appendChild(grid);
       return wrap;
     }
 
+    function renderVotes() {
+      const list = el("div", { className: "stack" });
+      state.options.forEach(function (option) {
+        const count = state.votes.filter(function (v) { return v.option_id === option.id; }).length;
+        const mine = state.me && state.votes.some(function (v) { return v.member_id === state.me.id && v.option_id === option.id; });
+        const btn = el("button", {
+          className: "vote" + (mine ? " selected" : ""),
+          type: "button",
+          disabled: Boolean(state.event),
+          text: formatLocalRange(option.starts_at, option.ends_at) + " · " + count + "/" + state.members.length,
+          onclick: function () { castVote(option.id); }
+        });
+        list.appendChild(btn);
+      });
+      return list;
+    }
+
     function renderEvent() {
-      const card = el("section", { className: "card stack" });
-      card.appendChild(el("h2", { text: "Event confirmed" }));
-      card.appendChild(el("p", { text: formatLocalRange(state.event.starts_at, state.event.ends_at) }));
-      card.appendChild(el("button", { type: "button", text: "Add to calendar", onClick: downloadIcs }));
-      return card;
+      if (!state.event) return null;
+      return el("div", { className: "card stack" }, [
+        el("h2", { text: "Time confirmed" }),
+        el("p", { text: formatLocalRange(state.event.starts_at, state.event.ends_at) }),
+        el("button", { type: "button", text: "Add to calendar", onclick: downloadIcs })
+      ]);
     }
 
     function renderNotConfigured() {
-      clearNode(app);
-      const card = el("section", { className: "card stack" }, [
+      return el("div", { className: "stack" }, [
         el("h1", { text: "Planner" }),
-        el("p", { text: "Planner is not configured yet. Add your Supabase URL and anon key to start creating groups." })
+        el("p", { className: "warn alert", text: "Firebase is not set up yet. Create a free Firebase project, enable Anonymous sign-in, and paste the web config into index.html." })
       ]);
-      app.appendChild(card);
-      announce();
     }
 
     function renderHome() {
-      clearNode(app);
-      const root = el("div", { className: "stack" });
-      root.appendChild(el("h1", { text: "Planner" }));
-      root.appendChild(renderSteps());
-      root.appendChild(el("p", { className: "muted", text: "Add people, mark busy hours, then pick a time everyone can make." }));
-      const err = errorNode();
-      if (err) root.appendChild(err);
-      const form = el("section", { className: "card stack" });
-      form.appendChild(el("h2", { text: "Step 1: Add people" }));
-      const groupLabel = el("label", { text: "Group name", for: "group-name" });
-      const groupInput = el("input", { id: "group-name", type: "text", name: "group-name", autocomplete: "off", value: state.groupName });
-      groupInput.addEventListener("input", function (event) { state.groupName = event.target.value; });
-      const youLabel = el("label", { text: "Your name", for: "your-name" });
-      const youInput = el("input", { id: "your-name", type: "text", name: "your-name", autocomplete: "name", value: state.organizerName });
-      youInput.addEventListener("input", function (event) { state.organizerName = event.target.value; });
-      const addLabel = el("label", { text: "Add a person", for: "person-name" });
-      const addRow = el("div", { className: "row" });
-      const addInput = el("input", { id: "person-name", type: "text", name: "person-name", autocomplete: "off", value: state.draftName });
-      addInput.addEventListener("input", function (event) { state.draftName = event.target.value; });
-      addInput.addEventListener("keydown", function (event) {
-        if (event.key === "Enter") {
-          event.preventDefault();
-          addPerson();
-        }
+      const list = el("div", { className: "people" });
+      state.groups.forEach(function (group) {
+        list.appendChild(el("div", { className: "person" }, [
+          el("span", { text: group.name }),
+          el("button", { type: "button", className: "secondary", text: "Open", onclick: function () { openGroup(group.id, "organizer"); } })
+        ]));
       });
-      addRow.appendChild(addInput);
-      addRow.appendChild(el("button", { type: "button", text: "Add", onClick: addPerson }));
-      const people = el("div", { className: "people" });
-      state.people.forEach(function (name, index) {
-        const row = el("div", { className: "person" });
-        row.appendChild(el("span", { text: name }));
-        row.appendChild(el("button", {
-          className: "secondary",
-          type: "button",
-          text: "Remove",
-          "aria-label": "Remove " + name,
-          onClick: function () {
-            state.people.splice(index, 1);
-            render();
-          }
-        }));
-        people.appendChild(row);
-      });
-      form.appendChild(groupLabel);
-      form.appendChild(groupInput);
-      form.appendChild(youLabel);
-      form.appendChild(youInput);
-      form.appendChild(addLabel);
-      form.appendChild(addRow);
-      form.appendChild(people);
-      form.appendChild(el("button", { type: "button", text: "Create group", onClick: createGroup }));
-      root.appendChild(form);
-      if (state.groups.length) {
-        const list = el("section", { className: "card stack" });
-        list.appendChild(el("h2", { text: "Your groups" }));
-        state.groups.forEach(function (group) {
-          list.appendChild(el("button", {
-            className: "ghost",
-            type: "button",
-            text: group.name,
-            onClick: function () { openGroup(group.id, "organizer"); }
-          }));
-        });
-        root.appendChild(list);
-      }
-      app.appendChild(root);
-      announce();
+      return el("div", { className: "stack" }, [
+        el("h1", { text: "Planner" }),
+        renderSteps(),
+        errorNode(),
+        el("div", { className: "card stack" }, [
+          el("h2", { text: "New group" }),
+          el("label", { for: "groupName", text: "Group name" }),
+          el("input", { id: "groupName", type: "text", value: state.groupName, oninput: function (e) { state.groupName = e.target.value; } }),
+          el("label", { for: "me", text: "Your name" }),
+          el("input", { id: "me", type: "text", value: state.organizerName, oninput: function (e) { state.organizerName = e.target.value; } }),
+          el("label", { for: "person", text: "Add a person" }),
+          el("div", { className: "row" }, [
+            el("input", { id: "person", type: "text", value: state.draftName, oninput: function (e) { state.draftName = e.target.value; } }),
+            el("button", { type: "button", className: "secondary", text: "Add", onclick: addPerson })
+          ]),
+          el("div", { className: "people" }, state.people.map(function (name) {
+            return el("div", { className: "person" }, [el("span", { text: name })]);
+          })),
+          el("button", { type: "button", text: "Create group", onclick: createGroup })
+        ]),
+        state.groups.length ? el("div", { className: "card stack" }, [el("h2", { text: "Your groups" }), list]) : null
+      ]);
     }
 
     function renderOrganizer() {
-      clearNode(app);
-      const root = el("div", { className: "stack" });
-      root.appendChild(el("button", {
-        className: "ghost",
-        type: "button",
-        text: "All groups",
-        onClick: async function () {
-          state.view = "home";
-          state.group = null;
-          await loadGroups();
-          render();
-        }
-      }));
-      root.appendChild(el("h1", { text: state.group.name }));
-      root.appendChild(renderSteps());
-      root.appendChild(el("p", { className: "muted", text: "Step 2: tap busy hours from " + hourLabel(HOUR_START) + " to " + hourLabel(HOUR_END) + ". Times shown in " + Intl.DateTimeFormat().resolvedOptions().timeZone + "." }));
-      const err = errorNode();
-      if (err) root.appendChild(err);
-      const links = el("section", { className: "card stack" });
-      links.appendChild(el("h2", { text: "Share links" }));
+      const links = el("div", { className: "people" });
       state.shareLinks.forEach(function (item) {
-        const block = el("div", { className: "stack" });
-        block.appendChild(el("h3", { text: item.name }));
-        block.appendChild(el("p", { className: "link", text: item.url }));
-        block.appendChild(el("button", {
-          className: "secondary",
-          type: "button",
-          text: "Copy link",
-          "aria-label": "Copy link for " + item.name,
-          onClick: function () { navigator.clipboard.writeText(item.url); }
-        }));
-        links.appendChild(block);
+        links.appendChild(el("div", { className: "person" }, [
+          el("span", { text: item.name + (item.isOrganizer ? " (you)" : "") }),
+          el("button", {
+            type: "button",
+            className: "ghost",
+            text: "Copy",
+            onclick: function () { navigator.clipboard.writeText(item.url).then(function () { setStatus("Link copied."); }); }
+          })
+        ]));
       });
-      root.appendChild(links);
-      const avail = el("section", { className: "card stack" });
-      avail.appendChild(el("h2", { text: "Your busy hours" }));
-      avail.appendChild(renderGrid(!state.event));
-      root.appendChild(avail);
-      if (state.event) {
-        root.appendChild(renderEvent());
-      } else {
-        const picks = el("section", { className: "card stack" });
-        picks.appendChild(el("h2", { text: "Step 3: Pick a time" }));
-        const top = state.busySlots.length ? computeTopSlots() : [];
-        if (!state.busySlots.length) picks.appendChild(el("p", { className: "muted", text: "No busy hours are marked yet." }));
-        else if (!top.length) picks.appendChild(el("p", { className: "muted", text: "No overlapping free time in this window." }));
-        top.forEach(function (slot, index) {
-          picks.appendChild(el("p", { className: "slot", text: String(index + 1) + ". " + formatLocalRange(slot.starts_at, slot.ends_at) }));
-        });
-        picks.appendChild(el("button", { type: "button", text: "Send to group", onClick: sendOptions }));
-        root.appendChild(picks);
-        if (state.options.length) root.appendChild(el("section", { className: "card" }, [renderVotes()]));
-      }
-      app.appendChild(root);
-      announce();
+      return el("div", { className: "stack" }, [
+        el("h1", { text: state.group ? state.group.name : "Planner" }),
+        renderSteps(),
+        errorNode(),
+        el("p", { className: "status", text: state.status }),
+        el("div", { className: "card stack" }, [
+          el("h2", { text: "Share links" }),
+          el("p", { className: "muted", text: "Send each person their link. They mark the hours they are busy." }),
+          links
+        ]),
+        el("div", { className: "card stack" }, [
+          el("h2", { text: "Mark your busy hours" }),
+          renderGrid()
+        ]),
+        state.options.length ? el("div", { className: "card stack" }, [el("h2", { text: "Vote" }), renderVotes()]) : el("button", { type: "button", text: "Send top times", onclick: sendOptions }),
+        renderEvent()
+      ]);
     }
 
     function renderMember() {
-      clearNode(app);
-      const root = el("div", { className: "stack" });
-      root.appendChild(el("h1", { text: state.group.name }));
-      root.appendChild(renderSteps());
-      root.appendChild(el("p", { text: "Hi, " + (state.me ? state.me.name : "there") }));
-      root.appendChild(el("p", { className: "muted", text: "Step 2: tap the hours you are busy. Times are in " + Intl.DateTimeFormat().resolvedOptions().timeZone + "." }));
-      const err = errorNode();
-      if (err) root.appendChild(err);
-      const avail = el("section", { className: "card stack" });
-      avail.appendChild(el("h2", { text: "Your busy hours" }));
-      avail.appendChild(renderGrid(!state.event));
-      root.appendChild(avail);
-      if (state.event) root.appendChild(renderEvent());
-      else if (state.options.length) root.appendChild(el("section", { className: "card" }, [renderVotes()]));
-      else root.appendChild(el("p", { className: "muted", text: "The organizer will send the top times when everyone has had a chance to mark busy hours." }));
-      app.appendChild(root);
-      announce();
+      return el("div", { className: "stack" }, [
+        el("h1", { text: state.group ? state.group.name : "Planner" }),
+        renderSteps(),
+        errorNode(),
+        el("p", { className: "status", text: state.status }),
+        el("div", { className: "card stack" }, [
+          el("h2", { text: "Mark your busy hours" }),
+          el("p", { className: "muted", text: state.me ? "You are " + state.me.name + "." : "" }),
+          renderGrid()
+        ]),
+        state.options.length ? el("div", { className: "card stack" }, [el("h2", { text: "Vote" }), renderVotes()]) : null,
+        renderEvent()
+      ]);
     }
 
     function render() {
-      if (!configured()) {
-        renderNotConfigured();
-        return;
-      }
-      if (state.view === "home") renderHome();
-      else if (state.view === "organizer" && state.group) renderOrganizer();
-      else if (state.view === "member" && state.group) renderMember();
-      else {
-        clearNode(app);
-        app.appendChild(el("section", { className: "card stack" }, [
-          el("h1", { text: "Planner" }),
-          el("p", { text: state.error || "Loading…" })
-        ]));
-        announce();
-      }
+      clearNode(app);
+      if (!configured()) app.appendChild(renderNotConfigured());
+      else if (state.view === "home") app.appendChild(renderHome());
+      else if (state.view === "organizer") app.appendChild(renderOrganizer());
+      else if (state.view === "member") app.appendChild(renderMember());
+      else app.appendChild(el("div", { className: "stack" }, [el("h1", { text: "Planner" }), errorNode()]));
+      announce();
     }
 
     async function boot() {
@@ -1051,10 +1017,9 @@
         return;
       }
       try {
-        state.supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
-          db: { schema: "planner" },
-          auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false }
-        });
+        const fb = initializeApp(FIREBASE_CONFIG);
+        state.auth = getAuth(fb);
+        state.db = getFirestore(fb);
         await ensureAuth();
         const token = readToken();
         if (token) await joinFromToken(token);
@@ -1072,7 +1037,7 @@
 
     window.addEventListener("hashchange", function () {
       const token = readToken();
-      if (!token || !state.supabase) return;
+      if (!token || !state.db) return;
       joinFromToken(token).catch(function (err) {
         setError(err.message || "This share link is not valid.");
       });
