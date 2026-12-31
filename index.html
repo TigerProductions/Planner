@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Planner</title>
+  <title>Planner: find a time that works for everyone</title>
   <style>
     :root {
       color-scheme: light;
@@ -68,6 +68,29 @@
     }
     .muted { color: var(--muted); }
     .warn { color: var(--warn); }
+    .steps {
+      display: flex;
+      gap: 8px;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+    .steps li {
+      flex: 1;
+      min-height: var(--tap);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 8px;
+      background: var(--card);
+      color: var(--muted);
+      font-size: 0.78rem;
+      font-weight: 650;
+    }
+    .steps li[aria-current="step"] {
+      background: var(--secondary);
+      border-color: var(--secondary);
+      color: #ffffff;
+    }
     label { display: block; font-weight: 600; margin-bottom: 6px; }
     input[type="text"] {
       width: 100%;
@@ -79,10 +102,7 @@
       background: var(--input);
       color: var(--ink);
     }
-    input[type="text"]:focus-visible {
-      outline-color: var(--focus);
-    }
-    button, .button {
+    button, .button, a.button {
       min-height: var(--tap);
       min-width: var(--tap);
       border: 0;
@@ -93,15 +113,23 @@
       cursor: pointer;
       background: var(--accent);
       color: var(--accent-ink);
+      touch-action: manipulation;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
     }
-    button:hover:not(:disabled) {
+    button:hover:not(:disabled), a.button:hover {
       background: var(--accent-hover);
     }
-    button:active:not(:disabled) {
+    button:active:not(:disabled), a.button:active {
       background: var(--accent-active);
     }
-    button:focus-visible {
-      outline-color: var(--focus);
+    button:focus-visible,
+    input[type="text"]:focus-visible,
+    a:focus-visible {
+      outline: 3px solid var(--focus);
+      outline-offset: 2px;
     }
     button.secondary {
       background: var(--secondary);
@@ -180,6 +208,7 @@
       border-radius: 10px;
       background: var(--free);
       padding: 0;
+      touch-action: manipulation;
     }
     .cell:hover:not(:disabled) {
       background: var(--free-hover);
@@ -214,6 +243,8 @@
       text-align: left;
       background: #d5e0ea;
       color: var(--ink);
+      border-radius: 12px;
+      padding: 10px 12px;
     }
     .vote {
       width: 100%;
@@ -239,11 +270,32 @@
       word-break: break-all;
       font-size: 0.85rem;
     }
-    .status { min-height: 1.45em; }
+    .status, .alert {
+      min-height: 1.45em;
+    }
+    .alert {
+      border-left: 4px solid var(--ink);
+      padding-left: 10px;
+    }
+    #live {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+    .grid [role="row"] {
+      display: contents;
+    }
   </style>
 </head>
 <body>
   <main id="app"></main>
+  <div id="live" class="status" role="status" aria-live="polite" aria-atomic="true"></div>
   <script type="module">
     import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.121.0/+esm";
 
@@ -259,6 +311,7 @@
     const TOKEN_BYTES = 32;
 
     const app = document.getElementById("app");
+    const live = document.getElementById("live");
     const state = {
       supabase: null,
       userId: null,
@@ -311,9 +364,12 @@
       return String(value || "").trim();
     }
 
-    function validName(value) {
+    function nameError(value, emptyMessage) {
       const name = trimName(value);
-      return name.length >= NAME_MIN && name.length <= NAME_MAX;
+      if (!name) return emptyMessage;
+      if (name.length > NAME_MAX) return "Use 40 characters or fewer.";
+      if (name.length < NAME_MIN) return emptyMessage;
+      return "";
     }
 
     function namesEqual(a, b) {
@@ -386,6 +442,11 @@
       });
     }
 
+    function myBusyCount() {
+      if (!state.me) return 0;
+      return state.busySlots.filter(function (slot) { return slot.member_id === state.me.id; }).length;
+    }
+
     function computeTopSlots() {
       const days = weekDays();
       const hours = [];
@@ -416,6 +477,32 @@
         return new Date(a.starts_at) - new Date(b.starts_at);
       });
       return blocks.slice(0, 3);
+    }
+
+    function currentStep() {
+      if (state.event || state.options.length) return 3;
+      if (state.group) return 2;
+      return 1;
+    }
+
+    function renderSteps() {
+      const step = currentStep();
+      const list = el("ol", { className: "steps", "aria-label": "Planner steps" });
+      ["1. Add people", "2. Mark busy hours", "3. Pick a time"].forEach(function (label, index) {
+        const item = el("li", { text: label });
+        if (index + 1 === step) item.setAttribute("aria-current", "step");
+        list.appendChild(item);
+      });
+      return list;
+    }
+
+    function announce() {
+      live.textContent = state.error || state.status || "";
+    }
+
+    function errorNode() {
+      if (!state.error) return null;
+      return el("p", { className: "warn alert", role: "alert", text: state.error });
     }
 
     function icsEscape(text) {
@@ -461,6 +548,13 @@
 
     function setError(message) {
       state.error = message || "";
+      state.status = "";
+      render();
+    }
+
+    function setStatus(message) {
+      state.status = message || "";
+      state.error = "";
       render();
     }
 
@@ -533,12 +627,18 @@
 
     async function createGroup() {
       state.error = "";
-      const organizer = trimName(state.organizerName);
-      const groupName = trimName(state.groupName) || "Planner";
-      if (!validName(organizer) || !validName(groupName)) {
-        setError("Names must be 1 to 40 characters.");
+      const organizerMessage = nameError(state.organizerName, "Enter your name.");
+      if (organizerMessage) {
+        setError(organizerMessage);
         return;
       }
+      const groupMessage = nameError(state.groupName || "Planner", "Enter a group name.");
+      if (groupMessage) {
+        setError(groupMessage);
+        return;
+      }
+      const organizer = trimName(state.organizerName);
+      const groupName = trimName(state.groupName) || "Planner";
       if (state.people.length < 1) {
         setError("Add at least one person.");
         return;
@@ -547,7 +647,7 @@
       for (let i = 0; i < allNames.length; i += 1) {
         for (let j = i + 1; j < allNames.length; j += 1) {
           if (namesEqual(allNames[i], allNames[j])) {
-            setError("Each name must be unique.");
+            setError("That name is already used.");
             return;
           }
         }
@@ -574,6 +674,7 @@
         if (membersInsert.error) throw membersInsert.error;
         state.people = [];
         state.draftName = "";
+        state.status = "Group created. Share the links, then mark busy hours.";
         await openGroup(groupInsert.data.id, "organizer");
       } catch (err) {
         setError(err.message || "Could not create the group.");
@@ -616,6 +717,8 @@
           if (ins.error) throw ins.error;
         }
         await loadGroup(state.group.id);
+        state.error = "";
+        state.status = myBusy(range.starts_at) ? "Marked busy." : "Marked free.";
         render();
       } catch (err) {
         setError(err.message || "Could not save that hour.");
@@ -623,9 +726,17 @@
     }
 
     async function sendOptions() {
+      if (!state.busySlots.length) {
+        setError("No busy hours are marked yet. Mark busy hours before picking a time.");
+        return;
+      }
+      if (myBusyCount() < 1) {
+        setError("No busy hours are marked yet. Mark your busy hours before picking a time.");
+        return;
+      }
       const top = computeTopSlots();
       if (!top.length) {
-        setError("No shared free slots in this window.");
+        setError("No overlapping free time. Everyone is busy across this window.");
         return;
       }
       try {
@@ -645,7 +756,7 @@
         const upd = await state.supabase.from("groups").update({ options_sent_at: new Date().toISOString() }).eq("id", state.group.id);
         if (upd.error) throw upd.error;
         await loadGroup(state.group.id);
-        render();
+        setStatus("Top times sent. Vote for the time that works.");
       } catch (err) {
         setError(err.message || "Could not send options.");
       }
@@ -667,50 +778,67 @@
           if (ins.error) throw ins.error;
         }
         await loadGroup(state.group.id);
-        render();
+        setStatus(state.event ? "Time confirmed." : "Vote saved.");
       } catch (err) {
         setError(err.message || "Could not save your vote.");
       }
     }
 
     function addPerson() {
-      const name = trimName(state.draftName);
-      if (!validName(name)) {
-        setError("Names must be 1 to 40 characters.");
+      const message = nameError(state.draftName, "Enter a name.");
+      if (message) {
+        setError(message);
         return;
       }
+      const name = trimName(state.draftName);
       if (namesEqual(name, state.organizerName) || state.people.some(function (person) { return namesEqual(person, name); })) {
-        setError("Each name must be unique.");
+        setError("That name is already used.");
         return;
       }
       state.people.push(name);
       state.draftName = "";
       state.error = "";
+      state.status = name + " added.";
       render();
     }
 
     function renderGrid(interactive) {
       const days = weekDays();
-      const grid = el("div", { className: "grid" });
-      grid.appendChild(el("div", { className: "hour", text: "" }));
-      days.forEach(function (day) {
-        grid.appendChild(el("div", { className: "head", text: day.toLocaleDateString(undefined, { weekday: "short" }) }));
+      const grid = el("div", {
+        className: "grid",
+        role: "grid",
+        "aria-label": "Busy hours from 8am to 10pm",
+        "aria-colcount": "8",
+        "aria-rowcount": String(HOUR_END - HOUR_START + 1)
       });
+      const head = el("div", { role: "row" });
+      head.appendChild(el("div", { className: "hour", role: "columnheader", text: "" }));
+      days.forEach(function (day) {
+        head.appendChild(el("div", {
+          className: "head",
+          role: "columnheader",
+          text: day.toLocaleDateString(undefined, { weekday: "short" })
+        }));
+      });
+      grid.appendChild(head);
       for (let hour = HOUR_START; hour < HOUR_END; hour += 1) {
-        grid.appendChild(el("div", { className: "hour", text: hourLabel(hour) }));
+        const row = el("div", { role: "row" });
+        row.appendChild(el("div", { className: "hour", role: "rowheader", text: hourLabel(hour) }));
         days.forEach(function (day) {
           const range = slotRange(day, hour);
           const busy = myBusy(range.starts_at);
           const cell = el("button", {
             className: busy ? "cell busy" : "cell",
             type: "button",
+            role: "gridcell",
             "aria-pressed": busy ? "true" : "false",
-            "aria-label": day.toLocaleDateString(undefined, { weekday: "long" }) + " " + hourLabel(hour),
+            "aria-label": day.toLocaleDateString(undefined, { weekday: "long" }) + " " + hourLabel(hour) + (busy ? ", busy" : ", free"),
             disabled: !interactive,
             onClick: function () { toggleBusy(day, hour); }
           });
-          grid.appendChild(cell);
+          row.appendChild(cell);
         });
+        grid.appendChild(row);
       }
       return el("div", { className: "grid-wrap" }, [grid]);
     }
@@ -748,25 +876,28 @@
         el("p", { text: "Planner is not configured yet. Add your Supabase URL and anon key to start creating groups." })
       ]);
       app.appendChild(card);
+      announce();
     }
 
     function renderHome() {
       clearNode(app);
       const root = el("div", { className: "stack" });
       root.appendChild(el("h1", { text: "Planner" }));
-      root.appendChild(el("p", { className: "muted", text: "Create a group, share links, and find a time everyone can make." }));
-      if (state.error) root.appendChild(el("p", { className: "warn", text: state.error }));
+      root.appendChild(renderSteps());
+      root.appendChild(el("p", { className: "muted", text: "Add people, mark busy hours, then pick a time everyone can make." }));
+      const err = errorNode();
+      if (err) root.appendChild(err);
       const form = el("section", { className: "card stack" });
-      form.appendChild(el("h2", { text: "New group" }));
+      form.appendChild(el("h2", { text: "Step 1: Add people" }));
       const groupLabel = el("label", { text: "Group name", for: "group-name" });
-      const groupInput = el("input", { id: "group-name", type: "text", maxlength: "40", value: state.groupName });
+      const groupInput = el("input", { id: "group-name", type: "text", name: "group-name", autocomplete: "off", value: state.groupName });
       groupInput.addEventListener("input", function (event) { state.groupName = event.target.value; });
       const youLabel = el("label", { text: "Your name", for: "your-name" });
-      const youInput = el("input", { id: "your-name", type: "text", maxlength: "40", value: state.organizerName });
+      const youInput = el("input", { id: "your-name", type: "text", name: "your-name", autocomplete: "name", value: state.organizerName });
       youInput.addEventListener("input", function (event) { state.organizerName = event.target.value; });
       const addLabel = el("label", { text: "Add a person", for: "person-name" });
       const addRow = el("div", { className: "row" });
-      const addInput = el("input", { id: "person-name", type: "text", maxlength: "40", value: state.draftName });
+      const addInput = el("input", { id: "person-name", type: "text", name: "person-name", autocomplete: "off", value: state.draftName });
       addInput.addEventListener("input", function (event) { state.draftName = event.target.value; });
       addInput.addEventListener("keydown", function (event) {
         if (event.key === "Enter") {
@@ -784,6 +915,7 @@
           className: "secondary",
           type: "button",
           text: "Remove",
+          "aria-label": "Remove " + name,
           onClick: function () {
             state.people.splice(index, 1);
             render();
@@ -814,6 +946,7 @@
         root.appendChild(list);
       }
       app.appendChild(root);
+      announce();
     }
 
     function renderOrganizer() {
@@ -831,8 +964,10 @@
         }
       }));
       root.appendChild(el("h1", { text: state.group.name }));
-      root.appendChild(el("p", { className: "muted", text: "Times shown in " + Intl.DateTimeFormat().resolvedOptions().timeZone + ". Tap busy hours from " + hourLabel(HOUR_START) + " to " + hourLabel(HOUR_END) + "." }));
-      if (state.error) root.appendChild(el("p", { className: "warn", text: state.error }));
+      root.appendChild(renderSteps());
+      root.appendChild(el("p", { className: "muted", text: "Step 2: tap busy hours from " + hourLabel(HOUR_START) + " to " + hourLabel(HOUR_END) + ". Times shown in " + Intl.DateTimeFormat().resolvedOptions().timeZone + "." }));
+      const err = errorNode();
+      if (err) root.appendChild(err);
       const links = el("section", { className: "card stack" });
       links.appendChild(el("h2", { text: "Share links" }));
       state.shareLinks.forEach(function (item) {
@@ -843,6 +978,7 @@
           className: "secondary",
           type: "button",
           text: "Copy link",
+          "aria-label": "Copy link for " + item.name,
           onClick: function () { navigator.clipboard.writeText(item.url); }
         }));
         links.appendChild(block);
@@ -856,26 +992,30 @@
         root.appendChild(renderEvent());
       } else {
         const picks = el("section", { className: "card stack" });
-        picks.appendChild(el("h2", { text: "Top free times" }));
-        const top = computeTopSlots();
-        if (!top.length) picks.appendChild(el("p", { className: "muted", text: "No shared free hours yet." }));
+        picks.appendChild(el("h2", { text: "Step 3: Pick a time" }));
+        const top = state.busySlots.length ? computeTopSlots() : [];
+        if (!state.busySlots.length) picks.appendChild(el("p", { className: "muted", text: "No busy hours are marked yet." }));
+        else if (!top.length) picks.appendChild(el("p", { className: "muted", text: "No overlapping free time in this window." }));
         top.forEach(function (slot, index) {
           picks.appendChild(el("p", { className: "slot", text: String(index + 1) + ". " + formatLocalRange(slot.starts_at, slot.ends_at) }));
         });
-        picks.appendChild(el("button", { type: "button", text: "Send to group", disabled: !top.length, onClick: sendOptions }));
+        picks.appendChild(el("button", { type: "button", text: "Send to group", onClick: sendOptions }));
         root.appendChild(picks);
         if (state.options.length) root.appendChild(el("section", { className: "card" }, [renderVotes()]));
       }
       app.appendChild(root);
+      announce();
     }
 
     function renderMember() {
       clearNode(app);
       const root = el("div", { className: "stack" });
       root.appendChild(el("h1", { text: state.group.name }));
+      root.appendChild(renderSteps());
       root.appendChild(el("p", { text: "Hi, " + (state.me ? state.me.name : "there") }));
-      root.appendChild(el("p", { className: "muted", text: "Tap the hours you are busy. Times are in " + Intl.DateTimeFormat().resolvedOptions().timeZone + "." }));
-      if (state.error) root.appendChild(el("p", { className: "warn", text: state.error }));
+      root.appendChild(el("p", { className: "muted", text: "Step 2: tap the hours you are busy. Times are in " + Intl.DateTimeFormat().resolvedOptions().timeZone + "." }));
+      const err = errorNode();
+      if (err) root.appendChild(err);
       const avail = el("section", { className: "card stack" });
       avail.appendChild(el("h2", { text: "Your busy hours" }));
       avail.appendChild(renderGrid(!state.event));
@@ -884,6 +1024,7 @@
       else if (state.options.length) root.appendChild(el("section", { className: "card" }, [renderVotes()]));
       else root.appendChild(el("p", { className: "muted", text: "The organizer will send the top times when everyone has had a chance to mark busy hours." }));
       app.appendChild(root);
+      announce();
     }
 
     function render() {
@@ -900,6 +1041,7 @@
           el("h1", { text: "Planner" }),
           el("p", { text: state.error || "Loading…" })
         ]));
+        announce();
       }
     }
 
@@ -927,6 +1069,14 @@
         render();
       }
     }
+
+    window.addEventListener("hashchange", function () {
+      const token = readToken();
+      if (!token || !state.supabase) return;
+      joinFromToken(token).catch(function (err) {
+        setError(err.message || "This share link is not valid.");
+      });
+    });
 
     boot();
   </script>

@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Page not found · Planner</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #e6eef5;
+      --ink: #1a2733;
+      --muted: #33485c;
+      --card: #f7fafc;
+      --line: #6d8499;
+      --accent: #b50000;
+      --accent-ink: #ffffff;
+      --accent-hover: #9a0000;
+      --focus: #1a2733;
+      --shadow: 0 10px 30px rgba(26, 39, 51, 0.10);
+      --tap: 44px;
+      --radius: 16px;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: "Segoe UI", "Helvetica Neue", sans-serif;
+      line-height: 1.45;
+    }
+    body { min-height: 100vh; }
+    main {
+      width: min(390px, 100%);
+      margin: 0 auto;
+      padding: 20px 16px 40px;
+    }
+    h1, p { margin: 0; }
+    h1 { font-size: 1.7rem; letter-spacing: -0.03em; }
+    .stack { display: flex; flex-direction: column; gap: 14px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 16px;
+      box-shadow: var(--shadow);
+    }
+    .muted { color: var(--muted); }
+    a.button {
+      min-height: var(--tap);
+      min-width: var(--tap);
+      border-radius: 12px;
+      padding: 10px 14px;
+      font: inherit;
+      font-weight: 650;
+      background: var(--accent);
+      color: var(--accent-ink);
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    a.button:hover { background: var(--accent-hover); }
+    a.button:focus-visible {
+      outline: 3px solid var(--focus);
+      outline-offset: 2px;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <section class="card stack">
+      <h1>Page not found</h1>
+      <p class="muted">That page is not part of Planner. Head back home to add people, mark busy hours, and pick a time.</p>
+      <a class="button" href="/">Back to Planner</a>
+    </section>
+  </main>
+</body>
+</html>
