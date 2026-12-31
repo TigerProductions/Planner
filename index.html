@@ -1,0 +1,838 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Planner</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f4efe6;
+      --ink: #1c1915;
+      --muted: #5c564c;
+      --card: #fffdf8;
+      --line: #d9d0c1;
+      --accent: #0f6e56;
+      --accent-ink: #ffffff;
+      --busy: #c4492c;
+      --free: #e7f3ee;
+      --warn: #8a4b08;
+      --shadow: 0 10px 30px rgba(28, 25, 21, 0.08);
+      --tap: 44px;
+      --radius: 16px;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: "Segoe UI", "Helvetica Neue", sans-serif;
+      line-height: 1.45;
+    }
+    body {
+      min-height: 100vh;
+    }
+    main {
+      width: min(390px, 100%);
+      margin: 0 auto;
+      padding: 20px 16px 40px;
+    }
+    h1, h2, h3, p { margin: 0; }
+    h1 { font-size: 1.7rem; letter-spacing: -0.03em; }
+    h2 { font-size: 1.15rem; }
+    h3 { font-size: 1rem; }
+    .stack { display: flex; flex-direction: column; gap: 14px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 16px;
+      box-shadow: var(--shadow);
+    }
+    .muted { color: var(--muted); }
+    .warn { color: var(--warn); }
+    label { display: block; font-weight: 600; margin-bottom: 6px; }
+    input[type="text"] {
+      width: 100%;
+      min-height: var(--tap);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 10px 12px;
+      font: inherit;
+      background: #fff;
+      color: var(--ink);
+    }
+    button, .button {
+      min-height: var(--tap);
+      min-width: var(--tap);
+      border: 0;
+      border-radius: 12px;
+      padding: 10px 14px;
+      font: inherit;
+      font-weight: 650;
+      cursor: pointer;
+      background: var(--accent);
+      color: var(--accent-ink);
+    }
+    button.secondary {
+      background: #efe8db;
+      color: var(--ink);
+    }
+    button.ghost {
+      background: transparent;
+      color: var(--accent);
+      border: 1px solid var(--line);
+    }
+    button:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+    .row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    .row > input { flex: 1; }
+    .people { display: flex; flex-direction: column; gap: 8px; }
+    .person {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      min-height: var(--tap);
+      padding: 4px 0;
+    }
+    .grid-wrap { overflow-x: auto; }
+    .grid {
+      display: grid;
+      grid-template-columns: 52px repeat(7, minmax(44px, 1fr));
+      gap: 4px;
+      min-width: 360px;
+    }
+    .grid .head, .grid .hour {
+      font-size: 0.72rem;
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 28px;
+      text-align: center;
+    }
+    .cell {
+      min-width: var(--tap);
+      min-height: var(--tap);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: var(--free);
+      padding: 0;
+    }
+    .cell.busy {
+      background: var(--busy);
+      border-color: var(--busy);
+    }
+    .slot, .vote {
+      width: 100%;
+      text-align: left;
+      background: #efe8db;
+      color: var(--ink);
+    }
+    .vote.selected {
+      background: var(--accent);
+      color: var(--accent-ink);
+    }
+    .link {
+      word-break: break-all;
+      font-size: 0.85rem;
+    }
+    .status { min-height: 1.45em; }
+  </style>
+</head>
+<body>
+  <main id="app"></main>
+  <script type="module">
+    import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.121.0/+esm";
+
+    const SUPABASE_URL = "https://YOUR_PROJECT.supabase.co";
+    const SUPABASE_ANON_KEY = "YOUR_SUPABASE_ANON_KEY";
+    const HOUR_START = 8;
+    const HOUR_END = 22;
+    const DAY_COUNT = 7;
+    const NAME_MIN = 1;
+    const NAME_MAX = 40;
+    const TOKEN_BYTES = 32;
+
+    const app = document.getElementById("app");
+    const state = {
+      supabase: null,
+      userId: null,
+      view: "boot",
+      error: "",
+      status: "",
+      groupName: "Planner",
+      organizerName: "",
+      draftName: "",
+      people: [],
+      groups: [],
+      group: null,
+      members: [],
+      busySlots: [],
+      options: [],
+      votes: [],
+      event: null,
+      me: null,
+      shareLinks: [],
+      channel: null
+    };
+
+    function configured() {
+      return SUPABASE_URL.indexOf("YOUR_PROJECT") === -1 && SUPABASE_ANON_KEY !== "YOUR_SUPABASE_ANON_KEY";
+    }
+
+    function clearNode(node) {
+      while (node.firstChild) node.removeChild(node.firstChild);
+    }
+
+    function el(tag, attrs, children) {
+      const node = document.createElement(tag);
+      if (attrs) {
+        Object.keys(attrs).forEach(function (key) {
+          const value = attrs[key];
+          if (key === "className") node.className = value;
+          else if (key === "text") node.textContent = value;
+          else if (key === "disabled") node.disabled = Boolean(value);
+          else if (key.slice(0, 2) === "on" && typeof value === "function") node.addEventListener(key.slice(2).toLowerCase(), value);
+          else if (value !== null && value !== undefined) node.setAttribute(key, String(value));
+        });
+      }
+      (children || []).forEach(function (child) {
+        if (child) node.appendChild(child);
+      });
+      return node;
+    }
+
+    function trimName(value) {
+      return String(value || "").trim();
+    }
+
+    function validName(value) {
+      const name = trimName(value);
+      return name.length >= NAME_MIN && name.length <= NAME_MAX;
+    }
+
+    function namesEqual(a, b) {
+      return trimName(a).toLowerCase() === trimName(b).toLowerCase();
+    }
+
+    function makeToken() {
+      const bytes = new Uint8Array(TOKEN_BYTES);
+      crypto.getRandomValues(bytes);
+      let binary = "";
+      bytes.forEach(function (b) { binary += String.fromCharCode(b); });
+      return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+    }
+
+    function shareUrl(token) {
+      return location.origin + location.pathname + "#" + token;
+    }
+
+    function readToken() {
+      const hash = location.hash.replace(/^#/, "").trim();
+      return hash.length >= 22 ? hash : "";
+    }
+
+    function hourLabel(hour) {
+      const suffix = hour >= 12 ? "pm" : "am";
+      const twelve = hour % 12 === 0 ? 12 : hour % 12;
+      return String(twelve) + suffix;
+    }
+
+    function startOfLocalDay(date) {
+      return new Date(date.getFullYear(), date.getMonth(), date.getDate());
+    }
+
+    function weekDays() {
+      const today = startOfLocalDay(new Date());
+      const days = [];
+      for (let i = 0; i < DAY_COUNT; i += 1) {
+        days.push(new Date(today.getFullYear(), today.getMonth(), today.getDate() + i));
+      }
+      return days;
+    }
+
+    function slotRange(day, hour) {
+      const start = new Date(day.getFullYear(), day.getMonth(), day.getDate(), hour, 0, 0, 0);
+      const end = new Date(day.getFullYear(), day.getMonth(), day.getDate(), hour + 1, 0, 0, 0);
+      return { starts_at: start.toISOString(), ends_at: end.toISOString(), start: start, end: end };
+    }
+
+    function sameInstant(a, b) {
+      return new Date(a).getTime() === new Date(b).getTime();
+    }
+
+    function overlaps(aStart, aEnd, bStart, bEnd) {
+      return new Date(aStart).getTime() < new Date(bEnd).getTime() && new Date(bStart).getTime() < new Date(aEnd).getTime();
+    }
+
+    function formatLocalRange(startsAt, endsAt) {
+      const start = new Date(startsAt);
+      const end = new Date(endsAt);
+      const day = start.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+      const from = start.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+      const to = end.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+      return day + " · " + from + " – " + to;
+    }
+
+    function myBusy(startsAt) {
+      if (!state.me) return false;
+      return state.busySlots.some(function (slot) {
+        return slot.member_id === state.me.id && sameInstant(slot.starts_at, startsAt);
+      });
+    }
+
+    function computeTopSlots() {
+      const days = weekDays();
+      const hours = [];
+      days.forEach(function (day) {
+        for (let hour = HOUR_START; hour < HOUR_END; hour += 1) {
+          hours.push(slotRange(day, hour));
+        }
+      });
+      const free = hours.filter(function (slot) {
+        return state.members.every(function (member) {
+          return !state.busySlots.some(function (busy) {
+            return busy.member_id === member.id && overlaps(slot.starts_at, slot.ends_at, busy.starts_at, busy.ends_at);
+          });
+        });
+      });
+      const blocks = [];
+      free.forEach(function (slot) {
+        const last = blocks[blocks.length - 1];
+        if (last && sameInstant(last.ends_at, slot.starts_at)) {
+          last.ends_at = slot.ends_at;
+        } else {
+          blocks.push({ starts_at: slot.starts_at, ends_at: slot.ends_at });
+        }
+      });
+      blocks.sort(function (a, b) {
+        const dur = (new Date(b.ends_at) - new Date(b.starts_at)) - (new Date(a.ends_at) - new Date(a.starts_at));
+        if (dur !== 0) return dur;
+        return new Date(a.starts_at) - new Date(b.starts_at);
+      });
+      return blocks.slice(0, 3);
+    }
+
+    function icsEscape(text) {
+      return String(text).replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replace(/;/g, "\\;").replace(/,/g, "\\,");
+    }
+
+    function icsUtc(value) {
+      const date = new Date(value);
+      const pad = function (n) { return String(n).padStart(2, "0"); };
+      return date.getUTCFullYear() + pad(date.getUTCMonth() + 1) + pad(date.getUTCDate()) + "T" + pad(date.getUTCHours()) + pad(date.getUTCMinutes()) + pad(date.getUTCSeconds()) + "Z";
+    }
+
+    function downloadIcs() {
+      if (!state.event || !state.group) return;
+      const stamp = icsUtc(new Date().toISOString());
+      const uid = state.event.id + "@planner";
+      const summary = icsEscape(state.group.name || "Planner");
+      const lines = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//Planner//EN",
+        "CALSCALE:GREGORIAN",
+        "METHOD:PUBLISH",
+        "BEGIN:VEVENT",
+        "UID:" + uid,
+        "DTSTAMP:" + stamp,
+        "DTSTART:" + icsUtc(state.event.starts_at),
+        "DTEND:" + icsUtc(state.event.ends_at),
+        "SUMMARY:" + summary,
+        "END:VEVENT",
+        "END:VCALENDAR"
+      ];
+      const blob = new Blob([lines.join("\r\n") + "\r\n"], { type: "text/calendar;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "planner.ics";
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+    }
+
+    function setError(message) {
+      state.error = message || "";
+      render();
+    }
+
+    async function ensureAuth() {
+      const existing = await state.supabase.auth.getSession();
+      if (existing.data.session && existing.data.session.user) {
+        state.userId = existing.data.session.user.id;
+        return;
+      }
+      const signed = await state.supabase.auth.signInAnonymously();
+      if (signed.error) throw signed.error;
+      state.userId = signed.data.user.id;
+    }
+
+    async function loadGroups() {
+      const result = await state.supabase.from("groups").select("*").eq("organizer_id", state.userId).order("created_at", { ascending: false });
+      if (result.error) throw result.error;
+      state.groups = result.data || [];
+    }
+
+    async function loadGroup(groupId) {
+      const groupRes = await state.supabase.from("groups").select("*").eq("id", groupId).single();
+      if (groupRes.error) throw groupRes.error;
+      const membersRes = await state.supabase.from("members").select("*").eq("group_id", groupId).order("created_at", { ascending: true });
+      if (membersRes.error) throw membersRes.error;
+      const busyRes = await state.supabase.from("busy_slots").select("*").eq("group_id", groupId);
+      if (busyRes.error) throw busyRes.error;
+      const optionsRes = await state.supabase.from("options").select("*").eq("group_id", groupId).order("rank", { ascending: true });
+      if (optionsRes.error) throw optionsRes.error;
+      const votesRes = await state.supabase.from("votes").select("*").eq("group_id", groupId);
+      if (votesRes.error) throw votesRes.error;
+      const eventRes = await state.supabase.from("events").select("*").eq("group_id", groupId).maybeSingle();
+      if (eventRes.error) throw eventRes.error;
+      state.group = groupRes.data;
+      state.members = membersRes.data || [];
+      state.busySlots = busyRes.data || [];
+      state.options = optionsRes.data || [];
+      state.votes = votesRes.data || [];
+      state.event = eventRes.data || null;
+      state.me = state.members.find(function (member) { return member.user_id === state.userId; }) || null;
+      state.shareLinks = state.members.map(function (member) {
+        return { name: member.name, url: shareUrl(member.invite_token), isOrganizer: member.is_organizer };
+      });
+    }
+
+    function subscribeGroup(groupId) {
+      if (state.channel) {
+        state.supabase.removeChannel(state.channel);
+        state.channel = null;
+      }
+      state.channel = state.supabase.channel("planner-" + groupId)
+        .on("postgres_changes", { event: "*", schema: "planner", table: "votes", filter: "group_id=eq." + groupId }, function () { refreshGroup(); })
+        .on("postgres_changes", { event: "*", schema: "planner", table: "options", filter: "group_id=eq." + groupId }, function () { refreshGroup(); })
+        .on("postgres_changes", { event: "*", schema: "planner", table: "events", filter: "group_id=eq." + groupId }, function () { refreshGroup(); })
+        .on("postgres_changes", { event: "*", schema: "planner", table: "busy_slots", filter: "group_id=eq." + groupId }, function () { refreshGroup(); })
+        .on("postgres_changes", { event: "*", schema: "planner", table: "members", filter: "group_id=eq." + groupId }, function () { refreshGroup(); })
+        .subscribe();
+    }
+
+    async function refreshGroup() {
+      if (!state.group) return;
+      try {
+        await loadGroup(state.group.id);
+        render();
+      } catch (err) {
+        state.error = err.message || "Could not refresh.";
+        render();
+      }
+    }
+
+    async function createGroup() {
+      state.error = "";
+      const organizer = trimName(state.organizerName);
+      const groupName = trimName(state.groupName) || "Planner";
+      if (!validName(organizer) || !validName(groupName)) {
+        setError("Names must be 1 to 40 characters.");
+        return;
+      }
+      if (state.people.length < 1) {
+        setError("Add at least one person.");
+        return;
+      }
+      const allNames = [organizer].concat(state.people);
+      for (let i = 0; i < allNames.length; i += 1) {
+        for (let j = i + 1; j < allNames.length; j += 1) {
+          if (namesEqual(allNames[i], allNames[j])) {
+            setError("Each name must be unique.");
+            return;
+          }
+        }
+      }
+      try {
+        const groupInsert = await state.supabase.from("groups").insert({ organizer_id: state.userId, name: groupName }).select("*").single();
+        if (groupInsert.error) throw groupInsert.error;
+        const rows = [{
+          group_id: groupInsert.data.id,
+          name: organizer,
+          invite_token: makeToken(),
+          user_id: state.userId,
+          is_organizer: true
+        }].concat(state.people.map(function (name) {
+          return {
+            group_id: groupInsert.data.id,
+            name: name,
+            invite_token: makeToken(),
+            user_id: null,
+            is_organizer: false
+          };
+        }));
+        const membersInsert = await state.supabase.from("members").insert(rows);
+        if (membersInsert.error) throw membersInsert.error;
+        state.people = [];
+        state.draftName = "";
+        await openGroup(groupInsert.data.id, "organizer");
+      } catch (err) {
+        setError(err.message || "Could not create the group.");
+      }
+    }
+
+    async function openGroup(groupId, view) {
+      await loadGroup(groupId);
+      subscribeGroup(groupId);
+      state.view = view;
+      state.error = "";
+      render();
+    }
+
+    async function joinFromToken(token) {
+      const joined = await state.supabase.rpc("join_with_token", { p_token: token });
+      if (joined.error) throw joined.error;
+      const row = Array.isArray(joined.data) ? joined.data[0] : joined.data;
+      if (!row) throw new Error("This share link is not valid.");
+      await openGroup(row.group_id, row.is_organizer ? "organizer" : "member");
+    }
+
+    async function toggleBusy(day, hour) {
+      if (!state.me || !state.group || state.event) return;
+      const range = slotRange(day, hour);
+      const existing = state.busySlots.find(function (slot) {
+        return slot.member_id === state.me.id && sameInstant(slot.starts_at, range.starts_at);
+      });
+      try {
+        if (existing) {
+          const del = await state.supabase.from("busy_slots").delete().eq("id", existing.id);
+          if (del.error) throw del.error;
+        } else {
+          const ins = await state.supabase.from("busy_slots").insert({
+            group_id: state.group.id,
+            member_id: state.me.id,
+            starts_at: range.starts_at,
+            ends_at: range.ends_at
+          });
+          if (ins.error) throw ins.error;
+        }
+        await loadGroup(state.group.id);
+        render();
+      } catch (err) {
+        setError(err.message || "Could not save that hour.");
+      }
+    }
+
+    async function sendOptions() {
+      const top = computeTopSlots();
+      if (!top.length) {
+        setError("No shared free slots in this window.");
+        return;
+      }
+      try {
+        const delVotes = await state.supabase.from("votes").delete().eq("group_id", state.group.id);
+        if (delVotes.error) throw delVotes.error;
+        const del = await state.supabase.from("options").delete().eq("group_id", state.group.id);
+        if (del.error) throw del.error;
+        const ins = await state.supabase.from("options").insert(top.map(function (slot, index) {
+          return {
+            group_id: state.group.id,
+            starts_at: slot.starts_at,
+            ends_at: slot.ends_at,
+            rank: index + 1
+          };
+        }));
+        if (ins.error) throw ins.error;
+        const upd = await state.supabase.from("groups").update({ options_sent_at: new Date().toISOString() }).eq("id", state.group.id);
+        if (upd.error) throw upd.error;
+        await loadGroup(state.group.id);
+        render();
+      } catch (err) {
+        setError(err.message || "Could not send options.");
+      }
+    }
+
+    async function castVote(optionId) {
+      if (!state.me || state.event) return;
+      try {
+        const existing = state.votes.find(function (vote) { return vote.member_id === state.me.id; });
+        if (existing) {
+          const upd = await state.supabase.from("votes").update({ option_id: optionId }).eq("id", existing.id);
+          if (upd.error) throw upd.error;
+        } else {
+          const ins = await state.supabase.from("votes").insert({
+            group_id: state.group.id,
+            option_id: optionId,
+            member_id: state.me.id
+          });
+          if (ins.error) throw ins.error;
+        }
+        await loadGroup(state.group.id);
+        render();
+      } catch (err) {
+        setError(err.message || "Could not save your vote.");
+      }
+    }
+
+    function addPerson() {
+      const name = trimName(state.draftName);
+      if (!validName(name)) {
+        setError("Names must be 1 to 40 characters.");
+        return;
+      }
+      if (namesEqual(name, state.organizerName) || state.people.some(function (person) { return namesEqual(person, name); })) {
+        setError("Each name must be unique.");
+        return;
+      }
+      state.people.push(name);
+      state.draftName = "";
+      state.error = "";
+      render();
+    }
+
+    function renderGrid(interactive) {
+      const days = weekDays();
+      const grid = el("div", { className: "grid" });
+      grid.appendChild(el("div", { className: "hour", text: "" }));
+      days.forEach(function (day) {
+        grid.appendChild(el("div", { className: "head", text: day.toLocaleDateString(undefined, { weekday: "short" }) }));
+      });
+      for (let hour = HOUR_START; hour < HOUR_END; hour += 1) {
+        grid.appendChild(el("div", { className: "hour", text: hourLabel(hour) }));
+        days.forEach(function (day) {
+          const range = slotRange(day, hour);
+          const busy = myBusy(range.starts_at);
+          const cell = el("button", {
+            className: busy ? "cell busy" : "cell",
+            type: "button",
+            "aria-pressed": busy ? "true" : "false",
+            "aria-label": day.toLocaleDateString(undefined, { weekday: "long" }) + " " + hourLabel(hour),
+            disabled: !interactive,
+            onClick: function () { toggleBusy(day, hour); }
+          });
+          grid.appendChild(cell);
+        });
+      }
+      return el("div", { className: "grid-wrap" }, [grid]);
+    }
+
+    function renderVotes() {
+      const wrap = el("div", { className: "stack" });
+      wrap.appendChild(el("h2", { text: "Vote for a time" }));
+      state.options.forEach(function (option) {
+        const mine = state.votes.find(function (vote) { return state.me && vote.member_id === state.me.id; });
+        const selected = mine && mine.option_id === option.id;
+        const count = state.votes.filter(function (vote) { return vote.option_id === option.id; }).length;
+        wrap.appendChild(el("button", {
+          className: selected ? "vote selected" : "vote",
+          type: "button",
+          text: formatLocalRange(option.starts_at, option.ends_at) + " · " + count + " vote" + (count === 1 ? "" : "s"),
+          disabled: Boolean(state.event),
+          onClick: function () { castVote(option.id); }
+        }));
+      });
+      return wrap;
+    }
+
+    function renderEvent() {
+      const card = el("section", { className: "card stack" });
+      card.appendChild(el("h2", { text: "Event confirmed" }));
+      card.appendChild(el("p", { text: formatLocalRange(state.event.starts_at, state.event.ends_at) }));
+      card.appendChild(el("button", { type: "button", text: "Add to calendar", onClick: downloadIcs }));
+      return card;
+    }
+
+    function renderNotConfigured() {
+      clearNode(app);
+      const card = el("section", { className: "card stack" }, [
+        el("h1", { text: "Planner" }),
+        el("p", { text: "Planner is not configured yet. Add your Supabase URL and anon key to start creating groups." })
+      ]);
+      app.appendChild(card);
+    }
+
+    function renderHome() {
+      clearNode(app);
+      const root = el("div", { className: "stack" });
+      root.appendChild(el("h1", { text: "Planner" }));
+      root.appendChild(el("p", { className: "muted", text: "Create a group, share links, and find a time everyone can make." }));
+      if (state.error) root.appendChild(el("p", { className: "warn", text: state.error }));
+      const form = el("section", { className: "card stack" });
+      form.appendChild(el("h2", { text: "New group" }));
+      const groupLabel = el("label", { text: "Group name", for: "group-name" });
+      const groupInput = el("input", { id: "group-name", type: "text", maxlength: "40", value: state.groupName });
+      groupInput.addEventListener("input", function (event) { state.groupName = event.target.value; });
+      const youLabel = el("label", { text: "Your name", for: "your-name" });
+      const youInput = el("input", { id: "your-name", type: "text", maxlength: "40", value: state.organizerName });
+      youInput.addEventListener("input", function (event) { state.organizerName = event.target.value; });
+      const addLabel = el("label", { text: "Add a person", for: "person-name" });
+      const addRow = el("div", { className: "row" });
+      const addInput = el("input", { id: "person-name", type: "text", maxlength: "40", value: state.draftName });
+      addInput.addEventListener("input", function (event) { state.draftName = event.target.value; });
+      addInput.addEventListener("keydown", function (event) {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          addPerson();
+        }
+      });
+      addRow.appendChild(addInput);
+      addRow.appendChild(el("button", { type: "button", text: "Add", onClick: addPerson }));
+      const people = el("div", { className: "people" });
+      state.people.forEach(function (name, index) {
+        const row = el("div", { className: "person" });
+        row.appendChild(el("span", { text: name }));
+        row.appendChild(el("button", {
+          className: "secondary",
+          type: "button",
+          text: "Remove",
+          onClick: function () {
+            state.people.splice(index, 1);
+            render();
+          }
+        }));
+        people.appendChild(row);
+      });
+      form.appendChild(groupLabel);
+      form.appendChild(groupInput);
+      form.appendChild(youLabel);
+      form.appendChild(youInput);
+      form.appendChild(addLabel);
+      form.appendChild(addRow);
+      form.appendChild(people);
+      form.appendChild(el("button", { type: "button", text: "Create group", onClick: createGroup }));
+      root.appendChild(form);
+      if (state.groups.length) {
+        const list = el("section", { className: "card stack" });
+        list.appendChild(el("h2", { text: "Your groups" }));
+        state.groups.forEach(function (group) {
+          list.appendChild(el("button", {
+            className: "ghost",
+            type: "button",
+            text: group.name,
+            onClick: function () { openGroup(group.id, "organizer"); }
+          }));
+        });
+        root.appendChild(list);
+      }
+      app.appendChild(root);
+    }
+
+    function renderOrganizer() {
+      clearNode(app);
+      const root = el("div", { className: "stack" });
+      root.appendChild(el("button", {
+        className: "ghost",
+        type: "button",
+        text: "All groups",
+        onClick: async function () {
+          state.view = "home";
+          state.group = null;
+          await loadGroups();
+          render();
+        }
+      }));
+      root.appendChild(el("h1", { text: state.group.name }));
+      root.appendChild(el("p", { className: "muted", text: "Times shown in " + Intl.DateTimeFormat().resolvedOptions().timeZone + ". Tap busy hours from " + hourLabel(HOUR_START) + " to " + hourLabel(HOUR_END) + "." }));
+      if (state.error) root.appendChild(el("p", { className: "warn", text: state.error }));
+      const links = el("section", { className: "card stack" });
+      links.appendChild(el("h2", { text: "Share links" }));
+      state.shareLinks.forEach(function (item) {
+        const block = el("div", { className: "stack" });
+        block.appendChild(el("h3", { text: item.name }));
+        block.appendChild(el("p", { className: "link", text: item.url }));
+        block.appendChild(el("button", {
+          className: "secondary",
+          type: "button",
+          text: "Copy link",
+          onClick: function () { navigator.clipboard.writeText(item.url); }
+        }));
+        links.appendChild(block);
+      });
+      root.appendChild(links);
+      const avail = el("section", { className: "card stack" });
+      avail.appendChild(el("h2", { text: "Your busy hours" }));
+      avail.appendChild(renderGrid(!state.event));
+      root.appendChild(avail);
+      if (state.event) {
+        root.appendChild(renderEvent());
+      } else {
+        const picks = el("section", { className: "card stack" });
+        picks.appendChild(el("h2", { text: "Top free times" }));
+        const top = computeTopSlots();
+        if (!top.length) picks.appendChild(el("p", { className: "muted", text: "No shared free hours yet." }));
+        top.forEach(function (slot, index) {
+          picks.appendChild(el("p", { className: "slot", text: String(index + 1) + ". " + formatLocalRange(slot.starts_at, slot.ends_at) }));
+        });
+        picks.appendChild(el("button", { type: "button", text: "Send to group", disabled: !top.length, onClick: sendOptions }));
+        root.appendChild(picks);
+        if (state.options.length) root.appendChild(el("section", { className: "card" }, [renderVotes()]));
+      }
+      app.appendChild(root);
+    }
+
+    function renderMember() {
+      clearNode(app);
+      const root = el("div", { className: "stack" });
+      root.appendChild(el("h1", { text: state.group.name }));
+      root.appendChild(el("p", { text: "Hi, " + (state.me ? state.me.name : "there") }));
+      root.appendChild(el("p", { className: "muted", text: "Tap the hours you are busy. Times are in " + Intl.DateTimeFormat().resolvedOptions().timeZone + "." }));
+      if (state.error) root.appendChild(el("p", { className: "warn", text: state.error }));
+      const avail = el("section", { className: "card stack" });
+      avail.appendChild(el("h2", { text: "Your busy hours" }));
+      avail.appendChild(renderGrid(!state.event));
+      root.appendChild(avail);
+      if (state.event) root.appendChild(renderEvent());
+      else if (state.options.length) root.appendChild(el("section", { className: "card" }, [renderVotes()]));
+      else root.appendChild(el("p", { className: "muted", text: "The organizer will send the top times when everyone has had a chance to mark busy hours." }));
+      app.appendChild(root);
+    }
+
+    function render() {
+      if (!configured()) {
+        renderNotConfigured();
+        return;
+      }
+      if (state.view === "home") renderHome();
+      else if (state.view === "organizer" && state.group) renderOrganizer();
+      else if (state.view === "member" && state.group) renderMember();
+      else {
+        clearNode(app);
+        app.appendChild(el("section", { className: "card stack" }, [
+          el("h1", { text: "Planner" }),
+          el("p", { text: state.error || "Loading…" })
+        ]));
+      }
+    }
+
+    async function boot() {
+      if (!configured()) {
+        render();
+        return;
+      }
+      try {
+        state.supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+          db: { schema: "planner" },
+          auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false }
+        });
+        await ensureAuth();
+        const token = readToken();
+        if (token) await joinFromToken(token);
+        else {
+          await loadGroups();
+          state.view = "home";
+          render();
+        }
+      } catch (err) {
+        state.view = "boot";
+        state.error = err.message || "Could not start Planner.";
+        render();
+      }
+    }
+
+    boot();
+  </script>
+</body>
+</html>
