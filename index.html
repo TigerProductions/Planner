@@ -7,17 +7,33 @@
   <style>
     :root {
       color-scheme: light;
-      --bg: #f4efe6;
-      --ink: #1c1915;
-      --muted: #5c564c;
-      --card: #fffdf8;
-      --line: #d9d0c1;
-      --accent: #0f6e56;
+      --bg: #e6eef5;
+      --ink: #1a2733;
+      --muted: #33485c;
+      --card: #f7fafc;
+      --line: #6d8499;
+      --accent: #b50000;
       --accent-ink: #ffffff;
-      --busy: #c4492c;
-      --free: #e7f3ee;
-      --warn: #8a4b08;
-      --shadow: 0 10px 30px rgba(28, 25, 21, 0.08);
+      --accent-hover: #9a0000;
+      --accent-active: #8c0000;
+      --accent-disabled: #8c0000;
+      --accent-selected: #8c0000;
+      --busy: #163044;
+      --free: #2a455c;
+      --free-hover: #243b53;
+      --busy-hover: #0f2133;
+      --free-disabled: #314e68;
+      --busy-disabled: #1e3348;
+      --warn: #1a2733;
+      --secondary: #1e3348;
+      --secondary-hover: #163044;
+      --secondary-disabled: #2a455c;
+      --ghost: #243b53;
+      --ghost-hover: #1a2c3d;
+      --ghost-disabled: #314e68;
+      --focus: #1a2733;
+      --input: #ffffff;
+      --shadow: 0 10px 30px rgba(26, 39, 51, 0.10);
       --tap: 44px;
       --radius: 16px;
     }
@@ -60,8 +76,11 @@
       border-radius: 12px;
       padding: 10px 12px;
       font: inherit;
-      background: #fff;
+      background: var(--input);
       color: var(--ink);
+    }
+    input[type="text"]:focus-visible {
+      outline-color: var(--focus);
     }
     button, .button {
       min-height: var(--tap);
@@ -75,18 +94,53 @@
       background: var(--accent);
       color: var(--accent-ink);
     }
+    button:hover:not(:disabled) {
+      background: var(--accent-hover);
+    }
+    button:active:not(:disabled) {
+      background: var(--accent-active);
+    }
+    button:focus-visible {
+      outline-color: var(--focus);
+    }
     button.secondary {
-      background: #efe8db;
-      color: var(--ink);
+      background: var(--secondary);
+      color: #ffffff;
+    }
+    button.secondary:hover:not(:disabled) {
+      background: var(--secondary-hover);
+    }
+    button.secondary:active:not(:disabled) {
+      background: var(--secondary-hover);
     }
     button.ghost {
-      background: transparent;
-      color: var(--accent);
-      border: 1px solid var(--line);
+      background: var(--ghost);
+      color: #ffffff;
+      border: 1px solid var(--ghost);
+    }
+    button.ghost:hover:not(:disabled) {
+      background: var(--ghost-hover);
+      border-color: var(--ghost-hover);
+    }
+    button.ghost:active:not(:disabled) {
+      background: var(--ghost-hover);
+      border-color: var(--ghost-hover);
     }
     button:disabled {
-      opacity: 0.55;
       cursor: not-allowed;
+    }
+    button:disabled:not(.secondary):not(.ghost):not(.cell) {
+      background: var(--accent-disabled);
+      color: var(--accent-ink);
+    }
+    button.secondary:disabled {
+      background: var(--secondary-disabled);
+      color: #ffffff;
+    }
+    button.ghost:disabled {
+      background: var(--ghost-disabled);
+      color: #ffffff;
+      border-color: var(--ghost-disabled);
     }
     .row {
       display: flex;
@@ -122,23 +176,63 @@
     .cell {
       min-width: var(--tap);
       min-height: var(--tap);
-      border: 1px solid var(--line);
+      border: 1px solid var(--free);
       border-radius: 10px;
       background: var(--free);
       padding: 0;
+    }
+    .cell:hover:not(:disabled) {
+      background: var(--free-hover);
+      border-color: var(--free-hover);
+    }
+    .cell:active:not(:disabled) {
+      background: var(--free-hover);
+      border-color: var(--free-hover);
     }
     .cell.busy {
       background: var(--busy);
       border-color: var(--busy);
     }
-    .slot, .vote {
+    .cell.busy:hover:not(:disabled) {
+      background: var(--busy-hover);
+      border-color: var(--busy-hover);
+    }
+    .cell.busy:active:not(:disabled) {
+      background: var(--busy-hover);
+      border-color: var(--busy-hover);
+    }
+    .cell:disabled {
+      background: var(--free-disabled);
+      border-color: var(--free-disabled);
+    }
+    .cell.busy:disabled {
+      background: var(--busy-disabled);
+      border-color: var(--busy-disabled);
+    }
+    .slot {
       width: 100%;
       text-align: left;
-      background: #efe8db;
+      background: #d5e0ea;
       color: var(--ink);
     }
-    .vote.selected {
+    .vote {
+      width: 100%;
+      text-align: left;
       background: var(--accent);
+      color: var(--accent-ink);
+    }
+    .vote:hover:not(:disabled) {
+      background: var(--accent-hover);
+    }
+    .vote.selected {
+      background: var(--accent-selected);
+      color: var(--accent-ink);
+    }
+    .vote.selected:hover:not(:disabled) {
+      background: var(--accent-hover);
+    }
+    .vote:disabled {
+      background: var(--accent-disabled);
       color: var(--accent-ink);
     }
     .link {
